@@ -369,6 +369,19 @@ async function loadState(db, userId, todayStr, scope) {
     byCompany.get(l.company_id).push(l);
   }
   const companies = rows.map((r) => shapeCompany(r, byCompany.get(r.id) || []));
+  if (await ensureSmsPanel(db)) {
+    try {
+      const ceoRows = await db.query('SELECT company_id, ceo_name, ceo_phone FROM ceo_contacts WHERE user_id = $1', [userId]);
+      const ceoMap = new Map(ceoRows.map((r) => [r.company_id, { name: r.ceo_name, phone: r.ceo_phone }]));
+      const sentRows = await db.query("SELECT company_id, service, created_at FROM sms_log WHERE user_id = $1 AND status = 'sent' ORDER BY created_at DESC, id DESC", [userId]);
+      const sentMap = new Map();
+      for (const r of sentRows) if (!sentMap.has(r.company_id)) sentMap.set(r.company_id, { service: r.service, at: r.created_at });
+      for (const c of companies) {
+        c.ceo_contact = ceoMap.get(c.id) || null;
+        c.sms_sent = sentMap.get(c.id) || null;
+      }
+    } catch (e) { /* مدیرعامل/پیامک نبود هم state سالم می‌مونه */ }
+  }
   const wr = await db.query(
     `SELECT COUNT(*)::int AS c FROM companies c WHERE NOT EXISTS (SELECT 1 FROM user_company uc WHERE uc.company_id = c.id AND uc.user_id = $1)`,
     [userId]
@@ -700,6 +713,56 @@ export async function handleAction(req, db) {
     );
     return { status: 200, json: { ok: true, company: shapeCompany(rowsF[0], logsF) } };
   }
+  if (action === 'ceo_set' || action === 'sms_preview' || action === 'sms_send') {
+    if (!(await ensureSmsPanel(db))) return { status: 500, json: { ok: false, error: 'unavailable' } };
+    if (action === 'ceo_set') {
+      if (!Number.isFinite(companyId)) return { status: 400, json: { ok: false, error: 'bad_request' } };
+      const rel = await db.query('SELECT status FROM user_company WHERE user_id = $1 AND company_id = $2', [s.uid, companyId]);
+      if (!rel.length) return { status: 404, json: { ok: false, error: 'not_released' } };
+      const name = String(b.ceo_name || '').trim().slice(0, 80);
+      if (name.length < 2) return { status: 400, json: { ok: false, error: 'bad_name' } };
+      let phone = enDigits(String(b.ceo_phone || '')).replace(/[^\d]/g, '');
+      if (/^989\d{9}$/.test(phone)) phone = '0' + phone.slice(2);
+      if (!/^09\d{9}$/.test(phone)) return { status: 400, json: { ok: false, error: 'bad_phone' } };
+      await db.query('INSERT INTO ceo_contacts (user_id, company_id, ceo_name, ceo_phone, updated_at) VALUES ($1,$2,$3,$4, now()) ON CONFLICT (user_id, company_id) DO UPDATE SET ceo_name = EXCLUDED.ceo_name, ceo_phone = EXCLUDED.ceo_phone, updated_at = now()', [s.uid, companyId, name, phone]);
+      return { status: 200, json: { ok: true, ceo_contact: { name, phone } } };
+    }
+    if (action === 'sms_preview') {
+      const rows = await smsEligibleRows(db, s.uid);
+      return { status: 200, json: { ok: true, rows } };
+    }
+    // sms_send — قانون پارسا: تو حالت عادی، شرکتی که پیامک همون خدمتش رو گرفته هیچ‌وقت دوباره نمی‌گیره؛ فقط حالت resend (دکمه‌ی «ارسال دوباره») ردش می‌کنه
+    const items = Array.isArray(b.items) ? [...new Set(b.items.map((x) => parseInt(x, 10)).filter(Number.isFinite))] : [];
+    if (!items.length) return { status: 400, json: { ok: false, error: 'bad_items' } };
+    const creds = await smsCredentials(db);
+    if (!creds) return { status: 200, json: { ok: false, error: 'sms_not_connected' } };
+    const resend = b.resend === true;
+    let sent = 0, skipped = 0;
+    const failed = [];
+    for (const cid of items) {
+      let phone = '', service = '', text = '';
+      try {
+        const rel = await db.query('SELECT status FROM user_company WHERE user_id = $1 AND company_id = $2', [s.uid, cid]);
+        const ceoRows = rel.length ? await db.query('SELECT ceo_name, ceo_phone FROM ceo_contacts WHERE user_id = $1 AND company_id = $2', [s.uid, cid]) : [];
+        const coRows = ceoRows.length ? await db.query('SELECT * FROM companies WHERE id = $1', [cid]) : [];
+        if (!ceoRows.length || !coRows.length) { failed.push(cid); continue; }
+        phone = ceoRows[0].ceo_phone;
+        const msg = smsMessageFor(ceoRows[0].ceo_name, coRows[0]);
+        service = msg.service; text = msg.text;
+        if (!resend) {
+          const prev = await db.query("SELECT id FROM sms_log WHERE user_id = $1 AND company_id = $2 AND service = $3 AND status = 'sent' LIMIT 1", [s.uid, cid, service]);
+          if (prev.length) { skipped++; continue; }
+        }
+        await sendViaMelipayamak(creds, phone, text);
+        await db.query('INSERT INTO sms_log (user_id, company_id, phone, service, text, status) VALUES ($1,$2,$3,$4,$5,$6)', [s.uid, cid, phone, service, text, 'sent']);
+        sent++;
+      } catch (e) {
+        try { await db.query('INSERT INTO sms_log (user_id, company_id, phone, service, text, status) VALUES ($1,$2,$3,$4,$5,$6)', [s.uid, cid, phone, service, text, 'failed']); } catch (e2) { /* ignore */ }
+        failed.push(cid);
+      }
+    }
+    return { status: 200, json: { ok: true, sent, skipped, failed } };
+  }
   if (action === 'req_list' || action === 'req_status' || action === 'req_delete' ||
       action === 'income_list' || action === 'income_add' || action === 'income_delete') {
     if (!(await ensurePro(db))) return { status: 500, json: { ok: false, error: 'unavailable' } };
@@ -954,8 +1017,174 @@ export async function handleWebRequestSubmit(req, db) {
   if (name.length < 2 || name.length > 80) return { status: 400, headers, json: { ok: false, error: 'bad_name' } };
   if (phoneDigits.length < 10 || phoneDigits.length > 13) return { status: 400, headers, json: { ok: false, error: 'bad_phone' } };
   if (!REQ_PURPOSES.includes(purpose)) return { status: 400, headers, json: { ok: false, error: 'bad_purpose' } };
-  await db.query('INSERT INTO web_requests (name, phone, purpose, note) VALUES ($1,$2,$3,$4)', [name, phoneRaw, purpose, note || null]);
+  // فرم سریع پیامکی: اگه توکن لینک اختصاصی شرکت همراهش بود، درخواست با اسم و شناسه‌ی شرکت برچسب می‌خوره
+  let finalNote = note;
+  const smsCid = readSmsToken(b.t);
+  if (smsCid) {
+    try {
+      const rows = await db.query('SELECT * FROM companies WHERE id = $1', [smsCid]);
+      if (rows.length) {
+        const marker = 'از لینک پیامک — شرکت: ' + rows[0].name + ' (شناسه ملی: ' + rows[0].national_id + ') — خدمت: ' + smsServiceFor(rows[0]).service;
+        finalNote = (finalNote ? finalNote + ' | ' : '') + marker;
+      }
+    } catch (e) { /* برچسب شرکت نبود هم درخواست ثبت می‌شه */ }
+  }
+  await db.query('INSERT INTO web_requests (name, phone, purpose, note) VALUES ($1,$2,$3,$4)', [name, phoneRaw, purpose, finalNote.slice(0, 500) || null]);
   return { status: 200, headers, json: { ok: true } };
+}
+
+// ---------- فرم سریع پیامکی پارلیا: توکن لینک اختصاصی شرکت + پری‌فیل فرم ----------
+const SMS_TOKEN_TTL_MS = 90 * 24 * 3600 * 1000; // ۹۰ روز — لینک پیامک باید مدت‌ها معتبر بمونه
+export function signSmsToken(companyId) {
+  const payload = Buffer.from(JSON.stringify({ cid: companyId, exp: Date.now() + SMS_TOKEN_TTL_MS })).toString('base64url');
+  const sig = crypto.createHmac('sha256', sessionSecret()).update('sms.' + payload).digest('base64url');
+  return payload + '.' + sig;
+}
+export function readSmsToken(token) {
+  try {
+    const parts = String(token || '').split('.');
+    if (parts.length !== 2) return null;
+    const expected = crypto.createHmac('sha256', sessionSecret()).update('sms.' + parts[0]).digest('base64url');
+    const a = Buffer.from(parts[1]); const b = Buffer.from(expected);
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+    const data = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf8'));
+    if (!data.cid || !data.exp || data.exp < Date.now()) return null;
+    return data.cid;
+  } catch (e) { return null; }
+}
+// خدمت لازم هر شرکت از روی داده‌ی خودش: مهلت هیئت‌مدیره گذشته → تمدید هیئت‌مدیره و بازرسان (زیر چتر «تغییرات شرکت»)
+export function smsServiceFor(company) {
+  if (company && parseJalali(company.board_expiry)) return { service: 'تمدید هیئت‌مدیره و بازرسان', purpose: 'تغییرات شرکت' };
+  return { service: 'مشاوره عمومی', purpose: 'مشاوره عمومی' };
+}
+// پری‌فیل عمومی فرم سریع: با توکن معتبر، اطلاعات کارت شرکت رو برمی‌گردونه (بدون توکن هیچ داده‌ای لو نمی‌ره)
+export async function handleSmsPrefill(req, db) {
+  const headers = corsHeaders(req);
+  if (req.method !== 'POST') return { status: 405, headers, json: { ok: false } };
+  await ensureInit(db);
+  const b = bodyOf(req);
+  const cid = readSmsToken(b.t);
+  if (!cid) return { status: 400, headers, json: { ok: false, error: 'bad_token' } };
+  const rows = await db.query('SELECT * FROM companies WHERE id = $1', [cid]);
+  if (!rows.length) return { status: 404, headers, json: { ok: false, error: 'not_found' } };
+  const co = rows[0];
+  // قانون پارسا: شماره‌ی فرم فقط شماره‌ی مدیرعاملیه که هلیا دستی با اسم مدیرعامل روی کارت وارد کرده (ceo_contacts) — نه شماره‌های قدیمی کارت، نه تلفن شرکت
+  let phone = '', ceoName = '';
+  try {
+    if (await ensureSmsPanel(db)) {
+      const cr = await db.query('SELECT ceo_name, ceo_phone FROM ceo_contacts WHERE company_id = $1 ORDER BY updated_at DESC LIMIT 1', [cid]);
+      if (cr.length) { ceoName = cr[0].ceo_name || ''; phone = cr[0].ceo_phone || ''; }
+    }
+  } catch (e) { /* مدیرعامل ثبت نشده هم فرم با شماره‌ی خالی باز می‌شه */ }
+  const svc = smsServiceFor(co);
+  // فوریت فرم: تاریخ انقضای ذخیره‌شده‌ی کارت + چند روز از سررسیدش گذشته (امروزِ تهران) — حساب‌نشدنی → null
+  const expJ = parseJalali(co.board_expiry);
+  let expiryJalali = null, overdueDays = null;
+  if (expJ) {
+    expiryJalali = co.board_expiry;
+    try {
+      const tp = {};
+      for (const pt of new Intl.DateTimeFormat('fa-IR', { timeZone: 'Asia/Tehran', year: 'numeric', month: 'numeric', day: 'numeric' }).formatToParts(new Date())) tp[pt.type] = pt.value;
+      const todayJ = parseJalali(tp.year + '/' + tp.month + '/' + tp.day);
+      if (todayJ) overdueDays = jdn(todayJ.y, todayJ.m, todayJ.d) - jdn(expJ.y, expJ.m, expJ.d);
+    } catch (e) { /* ساعت تهران نشد هم بقیه‌ی پری‌فیل کار می‌کنه */ }
+  }
+  return { status: 200, headers, json: { ok: true, person: ceoName || co.ceo || '', company: co.name || '', phone, service: svc.service, purpose: svc.purpose, purposes: REQ_PURPOSES, expiry_jalali: expiryJalali, overdue_days: overdueDays } };
+}
+
+// ---------- مکانیزم پیامک گروهی پنل: مدیرعامل روی کارت + ارسال گروهی (تنبل، خودنگهبان) ----------
+let smsPanelReady = false;
+async function ensureSmsPanel(db) {
+  if (smsPanelReady) return true;
+  try {
+    await db.query(`CREATE TABLE IF NOT EXISTS ceo_contacts (
+      user_id INT NOT NULL, company_id INT NOT NULL, ceo_name TEXT NOT NULL, ceo_phone TEXT NOT NULL,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT now(), PRIMARY KEY (user_id, company_id))`);
+    await db.query(`CREATE TABLE IF NOT EXISTS sms_log (
+      id BIGSERIAL PRIMARY KEY, user_id INT NOT NULL, company_id INT NOT NULL, phone TEXT NOT NULL,
+      service TEXT NOT NULL, text TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'sent',
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now())`);
+    smsPanelReady = true;
+  } catch (e) { /* مکانیزم پیامک نبود هم بقیه‌ی پنل کار می‌کنه */ }
+  return smsPanelReady;
+}
+// امروز به تاریخ شمسی تهران (برای حساب روزهای گذشته از سررسید — فقط داده‌ی واقعی، حدس نداریم)
+function todayJalaliTehran() {
+  try {
+    const parts = new Intl.DateTimeFormat('fa-IR-u-nu-latn', { timeZone: 'Asia/Tehran', year: 'numeric', month: 'numeric', day: 'numeric' }).formatToParts(new Date());
+    const g = (t) => { const p = parts.find((x) => x.type === t); return p ? parseInt(p.value, 10) : NaN; };
+    const y = g('year'), m = g('month'), d = g('day');
+    if ([y, m, d].some((n) => !Number.isFinite(n))) return null;
+    return { y, m, d };
+  } catch (e) { return null; }
+}
+// چند روز از انقضای هیئت‌مدیره گذشته؟ اگه قابل حساب نبود (تاریخ خراب/هنوز نرسیده) null
+export function smsOverdueDays(co) {
+  const exp = co ? parseJalali(co.board_expiry) : null;
+  const today = exp ? todayJalaliTehran() : null;
+  if (!exp || !today) return null;
+  const days = jdn(today.y, today.m, today.d) - jdn(exp.y, exp.m, exp.d);
+  return days > 0 ? days : null;
+}
+// متن پیام شخصی‌سازی‌شده‌ی هر شرکت + خدمتش — با قلاب فوریت: مهلت قانونی گذشته، شرکت بدون مدیر قانونیه و امضاها/امور بانکی گیر می‌کنن
+function smsMessageFor(ceoName, co) {
+  const service = smsServiceFor(co).service;
+  const link = 'https://parlia.ir/darkhast/?t=' + signSmsToken(co.id);
+  let text;
+  if (service === 'تمدید هیئت‌مدیره و بازرسان') {
+    const days = smsOverdueDays(co);
+    const over = days ? ' و ' + faDigits(days) + ' روز است که گذشته' : '';
+    text = ceoName + '، مدیرعامل شرکت ' + co.name + ': مهلت قانونی هیئت‌مدیره و بازرسان شرکت شما به پایان رسیده' + over + '؛ شرکت بدون مدیر قانونی است و امضاها و امور بانکی‌تان به مشکل می‌خورد. برای اقدام فوری روی لینک بزنید: ' + link;
+  } else {
+    text = ceoName + '، مدیرعامل محترم شرکت ' + co.name + '، برای ' + service + ' شرکت شما لازمه سریعاً اقدام بشه. برای ثبت فوری درخواست روی لینک بزنید: ' + link;
+  }
+  return { service, text };
+}
+// اعتبارنامه‌ی ملی پیامک از app_config خوانده می‌شه — کلیدها: melipayamak_api_key یا melipayamak_user + melipayamak_pass (و melipayamak_from اختیاری)
+async function smsCredentials(db) {
+  if (!panel2Ready) return null;
+  try {
+    const get = async (k) => {
+      const r = await db.query('SELECT value FROM app_config WHERE key = $1', [k]);
+      return r.length ? String(r[0].value || '') : '';
+    };
+    const apiKey = await get('melipayamak_api_key');
+    const user = await get('melipayamak_user');
+    const pass = await get('melipayamak_pass');
+    const from = await get('melipayamak_from');
+    if (apiKey) return { apiKey, from };
+    if (user && pass) return { user, pass, from };
+  } catch (e) { /* اعتبارنامه نبود یعنی پنل پیامک وصل نیست */ }
+  return null;
+}
+// ارسال واقعی از REST API ملی پیامک: POST https://rest.payamak-panel.com/api/SendSMS/SendSMS
+// بدنه‌ی مستندشده: { username, password, to, from, text, isflash } یا با کلید وب‌سرویس: { apiKey, to, from, text } — پاسخ موفق RetStatus = 1 دارد
+async function sendViaMelipayamak(creds, phone, text) {
+  const body = { to: phone, from: creds.from || '', text, isflash: false };
+  if (creds.apiKey) body.apiKey = creds.apiKey;
+  else { body.username = creds.user; body.password = creds.pass; }
+  const res = await fetch('https://rest.payamak-panel.com/api/SendSMS/SendSMS', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  });
+  const j = await res.json().catch(() => ({}));
+  if (!res.ok || (j.RetStatus !== undefined && Number(j.RetStatus) !== 1)) throw new Error('melipayamak_failed');
+  return j;
+}
+// ردیف‌های آماده‌ی ارسال گروهی: فقط کارت‌هایی که مدیرعامل (اسم + موبایل) دارن و به این کاربر آزاد شدن
+async function smsEligibleRows(db, uid) {
+  const ceos = await db.query('SELECT company_id, ceo_name, ceo_phone FROM ceo_contacts WHERE user_id = $1 ORDER BY company_id', [uid]);
+  const sentRows = await db.query("SELECT company_id, service FROM sms_log WHERE user_id = $1 AND status = 'sent'", [uid]);
+  const sentSet = new Set(sentRows.map((r) => r.company_id + '|' + r.service));
+  const out = [];
+  for (const cc of ceos) {
+    const rel = await db.query('SELECT status FROM user_company WHERE user_id = $1 AND company_id = $2', [uid, cc.company_id]);
+    if (!rel.length) continue;
+    const coRows = await db.query('SELECT * FROM companies WHERE id = $1', [cc.company_id]);
+    if (!coRows.length) continue;
+    const { service, text } = smsMessageFor(cc.ceo_name, coRows[0]);
+    out.push({ company_id: coRows[0].id, company: coRows[0].name, ceo_name: cc.ceo_name, phone: cc.ceo_phone, service, text, already_sent: sentSet.has(coRows[0].id + '|' + service) });
+  }
+  return out;
 }
 function shapeRequest(r) {
   return { id: r.id, name: r.name, phone: r.phone, purpose: r.purpose, note: r.note || '', status: r.status, created_at: r.created_at };
