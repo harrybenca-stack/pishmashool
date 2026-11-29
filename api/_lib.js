@@ -369,6 +369,8 @@ async function loadState(db, userId, todayStr, scope) {
     byCompany.get(l.company_id).push(l);
   }
   const companies = rows.map((r) => shapeCompany(r, byCompany.get(r.id) || []));
+  // لینک اختصاصی فرم هر شرکت — موقع خواندن ساخته می‌شه (توکن امضاشده با شناسه‌ی شرکت)؛ برای هر کارتی از لحظه‌ی وجودش هست، حتی شرکت‌هایی که شکار بعداً اضافه می‌کنه
+  for (const c of companies) c.sms_link = 'https://parlia.ir/darkhast/?t=' + signSmsToken(c.id);
   if (await ensureSmsPanel(db)) {
     try {
       const ceoRows = await db.query('SELECT company_id, ceo_name, ceo_phone FROM ceo_contacts WHERE user_id = $1', [userId]);
@@ -376,9 +378,12 @@ async function loadState(db, userId, todayStr, scope) {
       const sentRows = await db.query("SELECT company_id, service, created_at FROM sms_log WHERE user_id = $1 AND status = 'sent' ORDER BY created_at DESC, id DESC", [userId]);
       const sentMap = new Map();
       for (const r of sentRows) if (!sentMap.has(r.company_id)) sentMap.set(r.company_id, { service: r.service, at: r.created_at });
+      const cntRows = await db.query("SELECT company_id, COUNT(*)::int AS n FROM sms_log WHERE user_id = $1 AND status = 'sent' GROUP BY company_id", [userId]);
+      const cntMap = new Map(cntRows.map((r) => [r.company_id, r.n]));
       for (const c of companies) {
         c.ceo_contact = ceoMap.get(c.id) || null;
         c.sms_sent = sentMap.get(c.id) || null;
+        c.sms_count = cntMap.get(c.id) || 0;
       }
     } catch (e) { /* مدیرعامل/پیامک نبود هم state سالم می‌مونه */ }
   }

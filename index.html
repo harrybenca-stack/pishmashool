@@ -811,6 +811,18 @@
       .ceo-quick { flex-shrink: 0; width: 34px; height: 34px; border-radius: 999px; border: 1.5px solid #B9C4CE; background: #fff; color: #5A6B7A; font-size: 16px; line-height: 1; display: inline-grid; place-items: center; cursor: pointer; padding: 0; font-family: inherit; }
       .ceo-quick.done { background: #E6F4EA; border-color: #34A853; color: #1E7D32; }
       .v2-mini.ceo-done { background: #E6F4EA; border-color: #34A853; color: #1E7D32; }
+      /* دکمه‌ی ارسال پیامک تکی روی کارت (ردیف مدیرعامل) + مینی‌باتن متناظر روی سربرگ کارت */
+      .ceo-send { border: 1.5px solid #7C5CBF; background: #7C5CBF; color: #fff; border-radius: 10px; font-weight: 800; padding: 7px 14px; cursor: pointer; font-family: inherit; font-size: 13.5px; }
+      .ceo-send:disabled { opacity: .55; cursor: wait; }
+      .ceo-send-mini { flex-shrink: 0; width: 34px; height: 34px; border-radius: 999px; border: 1.5px solid #B9C4CE; background: #fff; color: #5A6B7A; font-size: 15px; line-height: 1; display: inline-grid; place-items: center; cursor: pointer; padding: 0; font-family: inherit; }
+      .ceo-send-mini.done { background: #EDE7F6; border-color: #7C5CBF; color: #5E35B1; }
+      .ceo-send-mini:disabled { opacity: .55; cursor: wait; }
+      .sms-count { font-size: 12px; color: var(--ink-2); font-weight: 700; white-space: nowrap; }
+      .ceo-row.has-ceo .sms-count { color: #1E7D32; }
+      .ceo-sent-ok { color: #177245; font-weight: 800; font-size: 13px; white-space: nowrap; }
+      .sms-link-row { flex-basis: 100%; display: flex; align-items: center; gap: 8px; }
+      .sms-link { font-size: 11px; color: var(--ink-2); direction: ltr; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .ceo-copy { border: 1px solid #B9C4CE; background: #fff; color: #34506B; border-radius: 8px; font-weight: 700; padding: 4px 10px; cursor: pointer; font-family: inherit; font-size: 11.5px; white-space: nowrap; flex-shrink: 0; }
       .sms-chip { background: #E7F6EC; color: #177245; border: 1px solid #B7E4C7; font-size: 11.5px; font-weight: 800; border-radius: 999px; padding: 3px 10px; white-space: nowrap; }
       .actions-row .btn-smsbulk { background: #7C5CBF; border-color: #7C5CBF; color: #fff; }
       .actions-row .btn-smsresend { background: transparent; border: 1.5px solid #7C5CBF; color: #7C5CBF; }
@@ -2012,18 +2024,24 @@ function pmMorningOnce() {
         function ceoRowHTML(c) {
           var cc = c.ceo_contact || null;
           var reg = c.ceo || '';
-          var h = '<div class="ceo-row' + (cc ? ' has-ceo' : '') + '" data-ceo-name="' + (cc ? esc(cc.name) : '') + '" data-ceo-phone="' + (cc ? esc(cc.phone) : '') + '" data-ceo-reg="' + esc(reg) + '">';
+          var h = '<div class="ceo-row' + (cc ? ' has-ceo' : '') + '" data-ceo-name="' + (cc ? esc(cc.name) : '') + '" data-ceo-phone="' + (cc ? esc(cc.phone) : '') + '" data-ceo-reg="' + esc(reg) + '" data-sms-count="' + (c.sms_count || 0) + '" data-sms-link="' + esc(c.sms_link || '') + '">';
           if (cc) {
             h += '<span class="ceo-tag">📱 موبایل مدیرعامل</span>';
             h += '<span class="ceo-info">مدیرعامل: ' + esc(cc.name) + ' — <span dir="ltr">' + esc(cc.phone) + '</span></span>';
             h += '<button class="ceo-open" type="button">✏️ ویرایش مدیرعامل</button>';
+            h += '<button class="ceo-send" type="button">📨 ارسال پیامک</button>';
           } else if (reg) {
             h += '<span class="ceo-info">مدیرعامل: ' + esc(reg) + '</span>';
             h += '<button class="ceo-open" type="button">📱 افزودن شماره مدیرعامل</button>';
+            h += '<button class="ceo-send" type="button">📨 ارسال پیامک</button>';
           } else {
             h += '<button class="ceo-open" type="button">👤 افزودن مدیرعامل</button>';
+            h += '<button class="ceo-send" type="button">📨 ارسال پیامک</button>';
           }
+          h += '<span class="sms-count">ارسال‌شده: ' + faNum(c.sms_count || 0) + ' بار</span>';
+          h += '<span class="ceo-sent-ok" hidden>✅ ارسال شد</span>';
           if (c.sms_sent) h += '<span class="sms-chip">📨 پیامک فرستاده شد</span>';
+          if (c.sms_link) h += '<div class="sms-link-row"><span class="sms-link" dir="ltr">' + esc(c.sms_link) + '</span><button class="ceo-copy" type="button">📋 کپی لینک</button></div>';
           h += '</div>';
           return h;
         }
@@ -2039,6 +2057,7 @@ function pmMorningOnce() {
           if (c.source === 'manual') h += '<span class="manual-badge">ثبت دستی ✋</span>';
           if (c.phones && c.phones.length) h += '<a class="call-fab" href="tel:' + esc(c.phones[0].tel) + '" onclick="event.stopPropagation()" aria-label="زنگ بزن" title="زنگ بزن">📞</a>';
           h += '<button class="ceo-quick' + (c.ceo_contact ? ' done' : '') + '" type="button" title="شماره مدیرعامل" aria-label="شماره مدیرعامل">📱</button>';
+          h += '<button class="ceo-send ceo-send-mini' + (c.ceo_contact ? ' done' : '') + '" type="button" title="ارسال پیامک به مدیرعامل" aria-label="ارسال پیامک به مدیرعامل">📨</button>';
           h += '</div>';
           if (c.act_reason) h += '<div class="act-reason">' + esc(c.act_reason) + '</div>';
           h += '<div class="meta">';
@@ -3610,7 +3629,7 @@ function pmMorningOnce() {
               '<td>' + (d.phone ? '<span class="v2-phone">' + escT(d.phone) + '</span>' : '<span class="v2-phone none">شماره‌ای منتشر نشده</span>') + '</td>' +
               '<td>' + (d.due ? '<span class="v2-fup' + (d.dueToday ? ' today' : '') + '">' + escT(d.due) + '</span>' : '<span class="v2-fup">—</span>') + '</td>' +
               '<td><span class="v2-flag' + (d.flagged ? ' on' : '') + '" data-act="flag" title="باید زنگ بزنم">📞</span></td>' +
-              '<td><div class="v2-rowbtns"><button type="button" class="v2-mini' + (d.ceoDone ? ' ceo-done' : '') + '" data-act="ceo" title="شماره مدیرعامل">📱</button><button type="button" class="v2-mini solid" data-act="call">تماس گرفتم</button><button type="button" class="v2-mini" data-act="win">مشتری شد</button></div></td></tr>';
+              '<td><div class="v2-rowbtns"><button type="button" class="v2-mini' + (d.ceoDone ? ' ceo-done' : '') + '" data-act="ceo" title="شماره مدیرعامل">📱</button><button type="button" class="v2-mini" data-act="ceosend" title="ارسال پیامک به مدیرعامل">📨</button><button type="button" class="v2-mini solid" data-act="call">تماس گرفتم</button><button type="button" class="v2-mini" data-act="win">مشتری شد</button></div></td></tr>';
             if (open) {
               h += '<tr class="v2-detail" data-id="' + d.id + '"><td colspan="7">' +
                 (d.reasonHTML ? '<div class="v2-reason">' + d.reasonHTML + '</div>' : '') +
@@ -3726,6 +3745,7 @@ function pmMorningOnce() {
           if (act === 'reject') { clickIn(card, '.actions .btn.reject'); return; }
           if (act === 'note') { clickIn(card, '.note-open'); return; }
           if (act === 'ceo') { clickIn(card, '.ceo-quick'); return; }
+          if (act === 'ceosend') { clickIn(card, '.ceo-send'); return; }
           if (act === 'call' || act === 'open') {
             viewMode = 'cards';
             try { localStorage.setItem('pmViewMode', 'cards'); } catch (err) {}
@@ -3784,19 +3804,29 @@ function pmMorningOnce() {
           row.classList.toggle('has-ceo', !!cc);
           var q = card.querySelector('.ceo-quick');
           if (q) q.classList.toggle('done', !!cc);
+          var sm = card.querySelector('.ceo-send-mini');
+          if (sm) sm.classList.toggle('done', !!cc);
           var reg = row.getAttribute('data-ceo-reg') || '';
           var h = '';
           if (cc) {
             h += '<span class="ceo-tag">📱 موبایل مدیرعامل</span>';
             h += '<span class="ceo-info">مدیرعامل: ' + esc(cc.name) + ' — <span dir="ltr">' + esc(cc.phone) + '</span></span>';
             h += '<button class="ceo-open" type="button">✏️ ویرایش مدیرعامل</button>';
+            h += '<button class="ceo-send" type="button">📨 ارسال پیامک</button>';
           } else if (reg) {
             h += '<span class="ceo-info">مدیرعامل: ' + esc(reg) + '</span>';
             h += '<button class="ceo-open" type="button">📱 افزودن شماره مدیرعامل</button>';
+            h += '<button class="ceo-send" type="button">📨 ارسال پیامک</button>';
           } else {
             h += '<button class="ceo-open" type="button">👤 افزودن مدیرعامل</button>';
+            h += '<button class="ceo-send" type="button">📨 ارسال پیامک</button>';
           }
+          var cnt = parseInt(row.getAttribute('data-sms-count') || '0', 10) || 0;
+          h += '<span class="sms-count">ارسال‌شده: ' + faNum(cnt) + ' بار</span>';
+          h += '<span class="ceo-sent-ok" hidden>✅ ارسال شد</span>';
           if (hadSms) h += '<span class="sms-chip">📨 پیامک فرستاده شد</span>';
+          var lk = row.getAttribute('data-sms-link') || '';
+          if (lk) h += '<div class="sms-link-row"><span class="sms-link" dir="ltr">' + esc(lk) + '</span><button class="ceo-copy" type="button">📋 کپی لینک</button></div>';
           row.innerHTML = h;
         }
         function openCeo(card) {
@@ -3843,6 +3873,83 @@ function pmMorningOnce() {
               ceoErr.textContent = 'یه مشکلی پیش اومد؛ دوباره بزن 🐾';
             }
           }).catch(function () { ceoErr.textContent = 'یه مشکلی پیش اومد؛ دوباره بزن 🐾'; });
+        });
+
+        // ----- ارسال پیامک تکی از روی کارت — همیشه resend: سابقه نادیده گرفته می‌شه و هر بارِ زدنِ دکمه دوباره می‌ره -----
+        function paintSmsChip(card) {
+          var row = card ? card.querySelector('.ceo-row') : null;
+          if (!row || row.querySelector('.sms-chip')) return;
+          var chip = document.createElement('span');
+          chip.className = 'sms-chip';
+          chip.textContent = '📨 پیامک فرستاده شد';
+          row.appendChild(chip);
+        }
+        function bumpSmsCount(card) {
+          var row = card ? card.querySelector('.ceo-row') : null;
+          if (!row) return;
+          var n = (parseInt(row.getAttribute('data-sms-count') || '0', 10) || 0) + 1;
+          row.setAttribute('data-sms-count', String(n));
+          var el = row.querySelector('.sms-count');
+          if (el) el.textContent = 'ارسال‌شده: ' + faNum(n) + ' بار';
+        }
+        function sendOneSms(card) {
+          var row = card.querySelector('.ceo-row');
+          var phone = row ? (row.getAttribute('data-ceo-phone') || '') : '';
+          if (!phone) { openCeo(card); return; }
+          var cid = parseInt(card.getAttribute('data-id'), 10);
+          var h3 = card.querySelector('h3');
+          var cname = h3 ? h3.textContent : '';
+          var btns = Array.prototype.slice.call(card.querySelectorAll('.ceo-send'));
+          var rowBtn = card.querySelector('.ceo-row .ceo-send');
+          var oldLabel = rowBtn ? rowBtn.textContent : '';
+          btns.forEach(function (b) { b.disabled = true; });
+          if (rowBtn) rowBtn.textContent = 'در حال ارسال…';
+          api({ action: 'sms_send', items: [cid], resend: true }).then(function (res) {
+            if (res.j && res.j.error === 'sms_not_connected') {
+              say('پنل پیامک هنوز وصل نیست — برای فعال شدن، کلید وب‌سرویس ملی پیامک لازمه.');
+            } else if (res.j && res.j.ok && res.j.sent >= 1) {
+              paintSmsChip(card);
+              bumpSmsCount(card);
+              var ok = row.querySelector('.ceo-sent-ok');
+              if (ok) { ok.hidden = false; setTimeout(function () { ok.hidden = true; }, 3500); }
+              say('پیامک برای ' + cname + ' رفت 📨');
+            } else {
+              say('ارسال پیامک انجام نشد؛ دوباره بزن 🐾');
+            }
+          }).catch(function () {
+            say('ارسال پیامک انجام نشد؛ دوباره بزن 🐾');
+          }).then(function () {
+            btns.forEach(function (b) { b.disabled = false; });
+            if (rowBtn) rowBtn.textContent = oldLabel;
+          });
+        }
+        document.addEventListener('click', function (e) {
+          if (!e.target || !e.target.closest) return;
+          var btn = e.target.closest('.ceo-send');
+          if (!btn) return;
+          var card = btn.closest('.card');
+          if (!card) return;
+          e.preventDefault();
+          e.stopPropagation();
+          if (btn.disabled) return;
+          sendOneSms(card);
+        });
+        // ----- کپی لینک اختصاصی شرکت -----
+        document.addEventListener('click', function (e) {
+          if (!e.target || !e.target.closest) return;
+          var btn = e.target.closest('.ceo-copy');
+          if (!btn) return;
+          var row = btn.closest('.ceo-row');
+          var link = row ? (row.getAttribute('data-sms-link') || '') : '';
+          if (!link) return;
+          e.preventDefault();
+          e.stopPropagation();
+          function done() { say('لینک اختصاصی این شرکت کپی شد 📋'); }
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(link).then(done).catch(function () { try { window.prompt('لینک اختصاصی شرکت:', link); } catch (err) {} });
+          } else {
+            try { window.prompt('لینک اختصاصی شرکت:', link); } catch (err) {}
+          }
         });
 
         // ----- نمای ارسال گروهی (دو حالت: عادی / ارسال دوباره) -----
