@@ -977,6 +977,37 @@ export async function handleAdminPlanBReset(req, db) {
   return { status: 200, json: { ok: true } };
 }
 
+// اتصال پنل ملی پیامک: نوشتن/خواندنِ وضعیت اعتبارنامه‌ها تو app_config — فقط با کلید ادمین شکار؛ مقدارها هیچ‌وقت برگردونده نمی‌شن، فقط بود/نبودشون
+export async function handleAdminSmsConfig(req, db) {
+  if (req.method !== 'POST') return { status: 405, json: { ok: false } };
+  await ensureInit(db);
+  await ensurePanel2(db);
+  if (!panel2Ready) return { status: 500, json: { ok: false, error: 'panel2_unavailable' } };
+  const b = bodyOf(req);
+  const cfg = await db.query("SELECT value FROM app_config WHERE key = 'hunt_admin_hash'");
+  if (!cfg.length || sha256hex(b.key || '') !== cfg[0].value) return { status: 403, json: { ok: false, error: 'forbidden' } };
+  const KEYS = ['melipayamak_api_key', 'melipayamak_user', 'melipayamak_pass', 'melipayamak_from'];
+  if (b.mode === 'status') {
+    const keys = {};
+    for (const k of KEYS) {
+      const r = await db.query('SELECT value FROM app_config WHERE key = $1', [k]);
+      keys[k] = !!(r.length && String(r[0].value || ''));
+    }
+    return { status: 200, json: { ok: true, keys } };
+  }
+  const vals = (b.values && typeof b.values === 'object') ? b.values : {};
+  const set = [];
+  for (const k of KEYS) {
+    if (!(k in vals)) continue;
+    const v = String(vals[k] == null ? '' : vals[k]).trim().slice(0, 200);
+    if (!v) continue;
+    await db.query('INSERT INTO app_config (key, value) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value', [k, v]);
+    set.push(k);
+  }
+  if (!set.length) return { status: 400, json: { ok: false, error: 'no_values' } };
+  return { status: 200, json: { ok: true, set } };
+}
+
 // ---------- پنل حرفه‌ای: درخواست‌های وب‌سایت پارلیا + حسابداری (تنبل، خودنگهبان) ----------
 let proReady = false;
 async function ensurePro(db) {
