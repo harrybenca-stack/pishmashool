@@ -1003,7 +1003,7 @@ export async function handleAdminSmsConfig(req, db) {
       const cbody = creds.apiKey ? { apiKey: creds.apiKey } : { username: creds.user, password: creds.pass };
       const res = await fetch('https://rest.payamak-panel.com/api/SendSMS/GetCredit', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(cbody) });
       const j = await res.json().catch(() => ({}));
-      return { status: 200, json: { ok: true, connected: true, auth_ok: Number(j.RetStatus) === 1, credit: (j.Value === undefined ? null : j.Value) } };
+      return { status: 200, json: { ok: true, connected: true, auth_ok: Number(j.RetStatus) === 1, credit: (j.Value === undefined ? null : j.Value), provider_status: (j.StrRetStatus === undefined ? null : String(j.StrRetStatus).slice(0, 120)) } };
     } catch (e) {
       return { status: 200, json: { ok: true, connected: true, auth_ok: false, error: 'provider_unreachable' } };
     }
