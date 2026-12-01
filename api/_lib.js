@@ -995,6 +995,28 @@ export async function handleAdminSmsConfig(req, db) {
     }
     return { status: 200, json: { ok: true, keys } };
   }
+  if (b.mode === 'credit') {
+    // اثبات اتصال از سمت سرورِ خود اپ: استعلام موجودی از ملی پیامک با همون اعتبارنامه‌های ذخیره‌شده — بدون ارسال هیچ پیامکی
+    const creds = await smsCredentials(db);
+    if (!creds) return { status: 200, json: { ok: true, connected: false } };
+    try {
+      const cbody = creds.apiKey ? { apiKey: creds.apiKey } : { username: creds.user, password: creds.pass };
+      const res = await fetch('https://rest.payamak-panel.com/api/SendSMS/GetCredit', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(cbody) });
+      const j = await res.json().catch(() => ({}));
+      return { status: 200, json: { ok: true, connected: true, auth_ok: Number(j.RetStatus) === 1, credit: (j.Value === undefined ? null : j.Value) } };
+    } catch (e) {
+      return { status: 200, json: { ok: true, connected: true, auth_ok: false, error: 'provider_unreachable' } };
+    }
+  }
+  if (b.mode === 'test_cleanup') {
+    // پاک‌کردن ردِّ ارسال تستی (مدیرعامل + لاگ) برای یه شرکت و شماره‌ی مشخص — فقط برای تست‌های خودمون
+    const cid = parseInt(b.company_id, 10);
+    const phone = String(b.phone || '').replace(/[^\d]/g, '');
+    if (!Number.isFinite(cid) || !phone) return { status: 400, json: { ok: false, error: 'bad_request' } };
+    await db.query('DELETE FROM ceo_contacts WHERE company_id = $1 AND ceo_phone = $2', [cid, phone]);
+    await db.query('DELETE FROM sms_log WHERE company_id = $1 AND phone = $2', [cid, phone]);
+    return { status: 200, json: { ok: true } };
+  }
   const vals = (b.values && typeof b.values === 'object') ? b.values : {};
   const set = [];
   for (const k of KEYS) {
