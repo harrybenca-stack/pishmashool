@@ -1017,6 +1017,25 @@ export async function handleAdminSmsConfig(req, db) {
     await db.query('DELETE FROM sms_log WHERE company_id = $1 AND phone = $2', [cid, phone]);
     return { status: 200, json: { ok: true } };
   }
+  if (b.mode === 'test_send') {
+    // ارسال تستی مستقیم با اعتبارنامه‌های ذخیره‌شده — بدون دست‌کاری داده‌های هلیا؛ برای اثبات اتصال پنل
+    let to = String(b.to || '').replace(/[^\d]/g, '');
+    if (to.startsWith('98')) to = '0' + to.slice(2);
+    const text = String(b.text || '').trim().slice(0, 500);
+    if (!/^09\d{9}$/.test(to) || !text) return { status: 400, json: { ok: false, error: 'bad_request' } };
+    const creds = await smsCredentials(db);
+    if (!creds) return { status: 200, json: { ok: true, connected: false } };
+    try {
+      const sbody = { to, from: creds.from || '', text, isflash: false };
+      if (creds.apiKey) sbody.apiKey = creds.apiKey;
+      else { sbody.username = creds.user; sbody.password = creds.pass; }
+      const res = await fetch('https://rest.payamak-panel.com/api/SendSMS/SendSMS', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(sbody) });
+      const j = await res.json().catch(() => ({}));
+      return { status: 200, json: { ok: true, connected: true, sent: Number(j.RetStatus) === 1, ret_status: (j.RetStatus === undefined ? null : j.RetStatus), value: (j.Value === undefined ? null : j.Value), provider_status: (j.StrRetStatus === undefined ? null : String(j.StrRetStatus).slice(0, 120)) } };
+    } catch (e) {
+      return { status: 200, json: { ok: true, connected: true, sent: false, error: 'provider_unreachable' } };
+    }
+  }
   const vals = (b.values && typeof b.values === 'object') ? b.values : {};
   const set = [];
   for (const k of KEYS) {
