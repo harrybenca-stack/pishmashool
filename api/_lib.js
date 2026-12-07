@@ -996,17 +996,28 @@ export async function handleAdminSmsConfig(req, db) {
     return { status: 200, json: { ok: true, keys } };
   }
   if (b.mode === 'credit') {
-    // اثبات اتصال از سمت سرورِ خود اپ: استعلام موجودی از ملی پیامک با همون اعتبارنامه‌های ذخیره‌شده — بدون ارسال هیچ پیامکی
+    // اثبات اتصال از سمت سرورِ خود اپ: استعلام موجودی (فقط خواندنی) با همه‌ی شکل‌های ممکنِ احراز هویت، تا شکلِ درستِ همین حساب پیدا شه
     const creds = await smsCredentials(db);
     if (!creds) return { status: 200, json: { ok: true, connected: false } };
-    try {
-      const cbody = (creds.apiKey && creds.user) ? { username: creds.user, password: creds.apiKey } : (creds.apiKey ? { apiKey: creds.apiKey } : { username: creds.user, password: creds.pass });
-      const res = await fetch('https://rest.payamak-panel.com/api/SendSMS/GetCredit', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(cbody) });
-      const j = await res.json().catch(() => ({}));
-      return { status: 200, json: { ok: true, connected: true, auth_ok: Number(j.RetStatus) === 1, credit: (j.Value === undefined ? null : j.Value), provider_status: (j.StrRetStatus === undefined ? null : String(j.StrRetStatus).slice(0, 120)) } };
-    } catch (e) {
-      return { status: 200, json: { ok: true, connected: true, auth_ok: false, error: 'provider_unreachable' } };
+    const shapes = [];
+    if (creds.apiKey && creds.user) shapes.push({ n: 'user+keyAsPassword', body: { username: creds.user, password: creds.apiKey } });
+    if (creds.apiKey && creds.user) shapes.push({ n: 'user+apiKeyField', body: { username: creds.user, apiKey: creds.apiKey } });
+    if (creds.apiKey) shapes.push({ n: 'apiKeyOnly', body: { apiKey: creds.apiKey } });
+    if (creds.apiKey && creds.user && !creds.user.startsWith('0')) shapes.push({ n: 'zeroUser+keyAsPassword', body: { username: '0' + creds.user, password: creds.apiKey } });
+    if (creds.user && creds.pass) shapes.push({ n: 'user+panelPassword', body: { username: creds.user, password: creds.pass } });
+    const tries = [];
+    for (const sh of shapes) {
+      try {
+        const res = await fetch('https://rest.payamak-panel.com/api/SendSMS/GetCredit', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(sh.body) });
+        const j = await res.json().catch(() => ({}));
+        const ok = Number(j.RetStatus) === 1;
+        tries.push({ shape: sh.n, ok, value: (j.Value === undefined ? null : j.Value), str: (j.StrRetStatus === undefined ? null : String(j.StrRetStatus).slice(0, 60)) });
+        if (ok) return { status: 200, json: { ok: true, connected: true, auth_ok: true, auth_shape: sh.n, credit: j.Value, tries } };
+      } catch (e) {
+        tries.push({ shape: sh.n, ok: false, error: 'provider_unreachable' });
+      }
     }
+    return { status: 200, json: { ok: true, connected: true, auth_ok: false, tries } };
   }
   if (b.mode === 'test_cleanup') {
     // پاک‌کردن ردِّ ارسال تستی (مدیرعامل + لاگ) برای یه شرکت و شماره‌ی مشخص — فقط برای تست‌های خودمون
@@ -1230,7 +1241,7 @@ async function smsCredentials(db) {
     const user = await get('melipayamak_user');
     const pass = await get('melipayamak_pass');
     const from = await get('melipayamak_from');
-    if (apiKey) return { apiKey, user, from };
+    if (apiKey) return { apiKey, user, pass, from };
     if (user && pass) return { user, pass, from };
   } catch (e) { /* اعتبارنامه نبود یعنی پنل پیامک وصل نیست */ }
   return null;
