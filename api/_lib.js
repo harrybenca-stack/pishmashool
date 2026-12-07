@@ -1000,7 +1000,7 @@ export async function handleAdminSmsConfig(req, db) {
     const creds = await smsCredentials(db);
     if (!creds) return { status: 200, json: { ok: true, connected: false } };
     try {
-      const cbody = creds.apiKey ? { apiKey: creds.apiKey } : { username: creds.user, password: creds.pass };
+      const cbody = (creds.apiKey && creds.user) ? { username: creds.user, password: creds.apiKey } : (creds.apiKey ? { apiKey: creds.apiKey } : { username: creds.user, password: creds.pass });
       const res = await fetch('https://rest.payamak-panel.com/api/SendSMS/GetCredit', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(cbody) });
       const j = await res.json().catch(() => ({}));
       return { status: 200, json: { ok: true, connected: true, auth_ok: Number(j.RetStatus) === 1, credit: (j.Value === undefined ? null : j.Value), provider_status: (j.StrRetStatus === undefined ? null : String(j.StrRetStatus).slice(0, 120)) } };
@@ -1027,7 +1027,8 @@ export async function handleAdminSmsConfig(req, db) {
     if (!creds) return { status: 200, json: { ok: true, connected: false } };
     try {
       const sbody = { to, from: creds.from || '', text, isflash: false };
-      if (creds.apiKey) sbody.apiKey = creds.apiKey;
+      if (creds.apiKey && creds.user) { sbody.username = creds.user; sbody.password = creds.apiKey; }
+      else if (creds.apiKey) sbody.apiKey = creds.apiKey;
       else { sbody.username = creds.user; sbody.password = creds.pass; }
       const res = await fetch('https://rest.payamak-panel.com/api/SendSMS/SendSMS', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(sbody) });
       const j = await res.json().catch(() => ({}));
@@ -1229,7 +1230,7 @@ async function smsCredentials(db) {
     const user = await get('melipayamak_user');
     const pass = await get('melipayamak_pass');
     const from = await get('melipayamak_from');
-    if (apiKey) return { apiKey, from };
+    if (apiKey) return { apiKey, user, from };
     if (user && pass) return { user, pass, from };
   } catch (e) { /* اعتبارنامه نبود یعنی پنل پیامک وصل نیست */ }
   return null;
@@ -1238,7 +1239,8 @@ async function smsCredentials(db) {
 // بدنه‌ی مستندشده: { username, password, to, from, text, isflash } یا با کلید وب‌سرویس: { apiKey, to, from, text } — پاسخ موفق RetStatus = 1 دارد
 async function sendViaMelipayamak(creds, phone, text) {
   const body = { to: phone, from: creds.from || '', text, isflash: false };
-  if (creds.apiKey) body.apiKey = creds.apiKey;
+  if (creds.apiKey && creds.user) { body.username = creds.user; body.password = creds.apiKey; }
+  else if (creds.apiKey) body.apiKey = creds.apiKey;
   else { body.username = creds.user; body.password = creds.pass; }
   const res = await fetch('https://rest.payamak-panel.com/api/SendSMS/SendSMS', {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
