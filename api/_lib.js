@@ -1048,6 +1048,16 @@ export async function handleAdminSmsConfig(req, db) {
       return { status: 200, json: { ok: true, connected: true, sent: false, error: 'provider_unreachable' } };
     }
   }
+  if (b.mode === 'last_sent') {
+    // آخرین ارسال‌های واقعی قیف پیامک (فقط خواندنی) — برای اینکه پارسا متن دقیقِ فرستاده‌شده رو ببینه
+    try {
+      await ensureSmsPanel(db);
+      const rows = await db.query('SELECT l.id, l.company_id, c.name AS company_name, l.phone, l.service, l.text, l.status, l.created_at FROM sms_log l LEFT JOIN companies c ON c.id = l.company_id ORDER BY l.id DESC LIMIT 8');
+      return { status: 200, json: { ok: true, rows: rows.map(r => ({ id: r.id, company_id: r.company_id, company_name: r.company_name || null, phone: r.phone, service: r.service, text: r.text, status: r.status, created_at: r.created_at ? String(r.created_at) : null })) } };
+    } catch (e) {
+      return { status: 200, json: { ok: false, error: 'log_unavailable' } };
+    }
+  }
   const vals = (b.values && typeof b.values === 'object') ? b.values : {};
   const set = [];
   for (const k of KEYS) {
